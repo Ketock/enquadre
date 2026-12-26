@@ -1,5 +1,9 @@
 # Changelog
 
+### Unreleased
+
+- On macOS, Snap to windows now highlights and selects the window under the pointer even when the Dock is visible.
+
 ### 0.1.21
 
 - On macOS, the capture overlay keeps the crosshair cursor when started from a background shortcut and restores the normal pointer outside the capture panel.
