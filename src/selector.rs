@@ -100,6 +100,9 @@ pub struct Selector {
     /// Quick copy or save: finishing a selection (a drag, a click on a window, R) runs them right
     /// away instead of showing the action bar. Set by the platform from how the capture started.
     pub instant: bool,
+    /// X11 confines the pointer to the last pixel, so a drag cannot reach the screen edge as an
+    /// exclusive coordinate. When set, a drag corner on the last row or column extends to the edge.
+    pub last_pixel_is_edge: bool,
     start: (i32, i32),
     end: (i32, i32),
     press: (i32, i32),
@@ -142,6 +145,7 @@ impl Selector {
             snap,
             loupe,
             instant: false,
+            last_pixel_is_edge: false,
             start: (0, 0),
             end: (0, 0),
             press: (0, 0),
@@ -200,11 +204,23 @@ impl Selector {
         (x.clamp(0, self.size.0), y.clamp(0, self.size.1))
     }
 
+    /// The drag corner for pointer position `p`. On X11 the pointer stops on the last pixel,
+    /// so that pixel stands for the screen edge; elsewhere coordinates already reach the edge.
+    fn drag_point(&self, p: (i32, i32)) -> (i32, i32) {
+        let (x, y) = self.clamp(p);
+        if self.last_pixel_is_edge {
+            (if x == self.size.0 - 1 { self.size.0 } else { x }, if y == self.size.1 - 1 { self.size.1 } else { y })
+        } else {
+            (x, y)
+        }
+    }
+
     fn target_at(&self, (x, y): (i32, i32)) -> Option<Rect> {
         self.targets.iter().copied().find(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
     }
 
     fn resize_to(&mut self, p: (i32, i32)) {
+        let p = self.drag_point(p);
         self.end = self.clamp((p.0 + self.resize_offset.0, p.1 + self.resize_offset.1));
     }
 
@@ -232,7 +248,8 @@ impl Selector {
             self.hot = None;
         }
         let p = self.clamp(p);
-        (self.start, self.end, self.cursor, self.press) = (p, p, p, p);
+        let drag = self.drag_point(p);
+        (self.start, self.end, self.cursor, self.press) = (drag, drag, p, p);
         self.pressed = None;
         self.space = None;
         self.resize_offset = (0, 0);
@@ -259,8 +276,9 @@ impl Selector {
         if self.dragging {
             match self.space {
                 Some(anchor) => {
-                    self.shift_from(anchor, p);
-                    self.space = Some(p);
+                    let drag = self.drag_point(p);
+                    self.shift_from(anchor, drag);
+                    self.space = Some(drag);
                 }
                 None => self.resize_to(p),
             }
@@ -289,7 +307,7 @@ impl Selector {
         let p = self.clamp(p);
         self.cursor = p;
         match self.space.take() {
-            Some(anchor) => self.shift_from(anchor, p),
+            Some(anchor) => self.shift_from(anchor, self.drag_point(p)),
             None => self.resize_to(p),
         }
         let moved = (self.press.0 - p.0).abs().max((self.press.1 - p.1).abs());
@@ -376,7 +394,8 @@ impl Selector {
                 return Response::PickColor(self.cursor);
             }
             Key::Space if self.dragging => {
-                self.space.get_or_insert(self.cursor);
+                let anchor = self.drag_point(self.cursor);
+                self.space.get_or_insert(anchor);
                 return Response::Ignored;
             }
             Key::Action(action) if self.selected => return Response::Done(action),
@@ -468,6 +487,91 @@ mod tests {
         s.pointer_down((70, 60), None);
         s.pointer_up((70, 60), None);
         assert_eq!(s.live(), Some([0, 0, 100, 80]));
+    }
+
+    #[test]
+    fn last_pixel_is_edge_extends_drags_to_the_screen_edge() {
+        // X11 pointer coordinates stop at the last pixel; dragging there must include it.
+        let mut s = Selector::with((320, 240), Vec::new(), None, 3, false, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((0, 0), None);
+        s.pointer_move((319, 239), None);
+        s.pointer_up((319, 239), None);
+        assert_eq!(s.rect(), [0, 0, 320, 240]);
+        assert!(s.selected);
+
+        // Each axis extends independently.
+        let mut s = Selector::with((320, 240), Vec::new(), None, 3, false, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((10, 20), None);
+        s.pointer_move((319, 100), None);
+        s.pointer_up((319, 100), None);
+        assert_eq!(s.rect(), [10, 20, 320, 100]);
+
+        let mut s = Selector::with((320, 240), Vec::new(), None, 3, false, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((10, 20), None);
+        s.pointer_move((100, 239), None);
+        s.pointer_up((100, 239), None);
+        assert_eq!(s.rect(), [10, 20, 100, 240]);
+    }
+
+    #[test]
+    fn last_pixel_is_edge_extends_reverse_drags_and_releases_at_the_edge() {
+        let mut s = Selector::with((320, 240), Vec::new(), None, 3, false, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((319, 239), None);
+        s.pointer_move((10, 20), None);
+        s.pointer_up((10, 20), None);
+        assert_eq!(s.rect(), [10, 20, 320, 240]);
+
+        // A release at the last pixel without a motion event still reaches the edge.
+        let mut s = Selector::with((320, 240), Vec::new(), None, 3, false, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((0, 0), None);
+        s.pointer_up((319, 239), None);
+        assert_eq!(s.rect(), [0, 0, 320, 240]);
+    }
+
+    #[test]
+    fn last_pixel_is_edge_leaves_drags_away_from_the_edge_and_snapping_unchanged() {
+        let mut s = Selector::with((320, 240), Vec::new(), None, 3, false, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((10, 20), None);
+        s.pointer_move((318, 238), None);
+        s.pointer_up((318, 238), None);
+        assert_eq!(s.rect(), [10, 20, 318, 238]);
+
+        // A click on the last pixel still snaps to the target under the pointer.
+        let mut s = Selector::with((320, 240), vec![[10, 10, 50, 40], [0, 0, 320, 240]], None, 3, true, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((319, 239), None);
+        s.pointer_up((319, 239), None);
+        assert_eq!(s.rect(), [0, 0, 320, 240]);
+        assert!(s.selected);
+    }
+
+    #[test]
+    fn last_pixel_is_edge_lets_space_drags_reach_the_screen_edge() {
+        let mut s = Selector::with((320, 240), Vec::new(), None, 3, false, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((10, 10), None);
+        s.pointer_move((30, 30), None);
+        s.key(Key::Space, Mods::default());
+        s.pointer_move((319, 30), None);
+        assert_eq!(s.rect(), [300, 10, 320, 30]);
+        s.space_up();
+        s.pointer_up((319, 30), None);
+        assert_eq!(s.rect(), [300, 10, 320, 30]);
+    }
+
+    #[test]
+    fn drags_without_last_pixel_is_edge_keep_the_last_pixel_exclusive() {
+        let mut s = Selector::with((320, 240), Vec::new(), None, 3, false, false);
+        s.pointer_down((0, 0), None);
+        s.pointer_move((319, 239), None);
+        s.pointer_up((319, 239), None);
+        assert_eq!(s.rect(), [0, 0, 319, 239]);
     }
 
     #[cfg(target_os = "linux")]

@@ -260,6 +260,9 @@ pub fn capture(
         last_for(&name),
         (3. * scale).round() as i32,
     );
+    // X11 pointer events stop at the last pixel, so a drag to the screen edge must extend
+    // that pixel to the exclusive edge to include the final row and column.
+    sel.last_pixel_is_edge = true;
     sel.instant = quick.any();
     let overlay = Overlay { scale, quick, sel, buttons: Buttons::saved() };
     let anchor = ((origin.0 as f32 / scale) as i32, (origin.1 as f32 / scale) as i32);
@@ -585,6 +588,49 @@ fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x11_drag_to_the_last_pixel_selects_the_full_screen() {
+        // X11 pointer events stop at (width - 1, height - 1); the selector must still
+        // produce the full 320x240 region for the PNG readback.
+        let mut sel = Selector::with((320, 240), vec![[0, 0, 320, 240]], None, 3, false, false);
+        sel.last_pixel_is_edge = true;
+        sel.pointer_down((0, 0), None);
+        sel.pointer_move((319, 239), None);
+        sel.pointer_up((319, 239), None);
+        assert_eq!(sel.rect(), [0, 0, 320, 240]);
+    }
+
+    #[test]
+    #[ignore = "requires an X server, run under xvfb-run"]
+    fn drag_to_the_last_pixel_reads_the_last_row_and_column() -> Result<(), Error> {
+        let (c, screen) = x11rb::connect(None)?;
+        let root = c.setup().roots[screen].root;
+        let (w, h) = (320u16, 240u16);
+        let pixmap = c.generate_id()?;
+        let gc = c.generate_id()?;
+        c.create_pixmap(32, pixmap, root, w, h)?;
+        c.create_gc(gc, pixmap, &CreateGCAux::new())?;
+        let fill = |color: u32, rect: Rectangle| -> Result<(), Error> {
+            c.change_gc(gc, &ChangeGCAux::new().foreground(color))?;
+            c.poly_fill_rectangle(pixmap, gc, &[rect])?;
+            Ok(())
+        };
+        fill(0x202020, Rectangle { x: 0, y: 0, width: w, height: h })?;
+        fill(0x00ff00, Rectangle { x: 0, y: h as i16 - 1, width: w, height: 1 })?;
+        fill(0xff00ff, Rectangle { x: w as i16 - 1, y: 0, width: 1, height: h })?;
+        let mut sel = Selector::with((w.into(), h.into()), vec![[0, 0, w.into(), h.into()]], None, 3, false, false);
+        sel.last_pixel_is_edge = true;
+        sel.pointer_down((0, 0), None);
+        sel.pointer_move((w as i32 - 1, h as i32 - 1), None);
+        sel.pointer_up((w as i32 - 1, h as i32 - 1), None);
+        let image = read_pixels(&c, pixmap, sel.rect())?;
+        assert_eq!(image.dimensions(), (w.into(), h.into()));
+        assert_eq!(image.get_pixel(0, h as u32 - 1).0, [0, 255, 0, 255]);
+        assert_eq!(image.get_pixel(w as u32 - 1, 0).0, [255, 0, 255, 255]);
+        assert_eq!(image.get_pixel(w as u32 - 1, h as u32 - 1).0, [255, 0, 255, 255]);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires an X server, run under xvfb-run"]
