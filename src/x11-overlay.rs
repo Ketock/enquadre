@@ -684,6 +684,21 @@ mod tests {
     }
 
     #[test]
+    fn a_space_drag_to_the_edge_and_back_returns_to_the_original_region() {
+        let mut s = selector(vec![]);
+        s.pointer_down((10, 10), None);
+        s.pointer_move((30, 30), None);
+        s.key(Key::Space, Mods::default());
+        s.pointer_move((319, 239), None);
+        assert_eq!(s.live(), Some([300, 220, 320, 240]));
+        s.pointer_move((30, 30), None);
+        assert_eq!(s.live(), Some([10, 10, 30, 30]));
+        s.space_up();
+        s.pointer_up((30, 30), None);
+        assert_eq!(s.rect(), [10, 10, 30, 30]);
+    }
+
+    #[test]
     fn space_moves_the_selection_to_the_edge_without_resizing_it() {
         let mut s = selector(vec![]);
         s.pointer_down((10, 10), None);

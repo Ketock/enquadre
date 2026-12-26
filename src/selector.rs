@@ -213,20 +213,26 @@ impl Selector {
         self.targets.iter().copied().find(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
     }
 
+    fn corner_offset(&self) -> (Option<i32>, Option<i32>) {
+        let (x, y) = self.drag_point(self.cursor);
+        (
+            (self.end.0 != x).then_some(self.end.0 - self.cursor.0),
+            (self.end.1 != y).then_some(self.end.1 - self.cursor.1),
+        )
+    }
+
     fn drag_to(&mut self, p: (i32, i32)) {
+        let (dx, dy) = if self.moving { self.corner_offset() } else { self.resize_offset };
         let (x, y) = self.drag_point(p);
+        let corner = (dx.map_or(x, |d| p.0 + d), dy.map_or(y, |d| p.1 + d));
         if self.moving {
-            // Once the selection hits a boundary the pointer can leave its corner.
-            let x = if self.end.0 == self.cursor.0 { x } else { p.0 };
-            let y = if self.end.1 == self.cursor.1 { y } else { p.1 };
             let r = self.rect();
-            let dx = (x - self.cursor.0).clamp(-r[0], self.size.0 - r[2]);
-            let dy = (y - self.cursor.1).clamp(-r[1], self.size.1 - r[3]);
+            let dx = (corner.0 - self.end.0).clamp(-r[0], self.size.0 - r[2]);
+            let dy = (corner.1 - self.end.1).clamp(-r[1], self.size.1 - r[3]);
             self.start = (self.start.0 + dx, self.start.1 + dy);
             self.end = (self.end.0 + dx, self.end.1 + dy);
         } else {
-            let (dx, dy) = self.resize_offset;
-            self.end = self.clamp((dx.map_or(x, |d| p.0 + d), dy.map_or(y, |d| p.1 + d)));
+            self.end = self.clamp(corner);
         }
         self.cursor = p;
     }
@@ -435,11 +441,7 @@ impl Selector {
     /// Space released: dragging goes back to moving the corner.
     pub fn space_up(&mut self) {
         if std::mem::take(&mut self.moving) {
-            let (x, y) = self.drag_point(self.cursor);
-            self.resize_offset = (
-                (self.end.0 != x).then_some(self.end.0 - self.cursor.0),
-                (self.end.1 != y).then_some(self.end.1 - self.cursor.1),
-            );
+            self.resize_offset = self.corner_offset();
         }
     }
 }
