@@ -117,6 +117,9 @@ pub struct Selector {
     space: Option<(i32, i32)>,
     /// Rebase resizing to the translated corner when Space is released.
     resize_offset: (i32, i32),
+    /// This drag has used Space to shift the selection. Keeps the extent click guard after
+    /// Space is released even when `resize_offset` is zero (an unclamped translation).
+    space_shifted: bool,
     /// The action button under the pointer, and the one with keyboard focus.
     pub hot: Option<usize>,
     pub focus: Option<usize>,
@@ -155,6 +158,7 @@ impl Selector {
             cursor: (-1000, -1000),
             space: None,
             resize_offset: (0, 0),
+            space_shifted: false,
             hot: None,
             focus: None,
             pressed: None,
@@ -196,6 +200,7 @@ impl Selector {
         self.start = (r[0], r[1]);
         self.end = (r[2], r[3]);
         self.dragging = false;
+        self.space_shifted = false;
         self.hover = None;
         self.selected = r[2] > r[0] && r[3] > r[1];
     }
@@ -253,6 +258,7 @@ impl Selector {
         self.pressed = None;
         self.space = None;
         self.resize_offset = (0, 0);
+        self.space_shifted = false;
         self.dragging = true;
         self.focus = None;
         Response::Redraw
@@ -279,6 +285,7 @@ impl Selector {
                     let drag = self.drag_point(p);
                     self.shift_from(anchor, drag);
                     self.space = Some(drag);
+                    self.space_shifted = true;
                 }
                 None => self.resize_to(p),
             }
@@ -306,8 +313,9 @@ impl Selector {
         }
         let p = self.clamp(p);
         self.cursor = p;
-        // Space-translated selections need the extent guard even after Space is released.
-        let space_translated = self.space.is_some() || self.resize_offset != (0, 0);
+        // Space-translated selections need the extent guard even after Space is released and
+        // even when the rebase offset is zero (an unclamped translation).
+        let space_translated = self.space.is_some() || self.space_shifted;
         match self.space.take() {
             Some(anchor) => self.shift_from(anchor, self.drag_point(p)),
             None => self.resize_to(p),
@@ -337,6 +345,7 @@ impl Selector {
         if self.dragging || self.pressed.is_some() {
             self.dragging = false;
             self.space = None;
+            self.space_shifted = false;
             self.pressed = None;
             self.hover = None;
             return Response::Redraw;
@@ -403,6 +412,7 @@ impl Selector {
             Key::Space if self.dragging => {
                 let anchor = self.drag_point(self.cursor);
                 self.space.get_or_insert(anchor);
+                self.space_shifted = true;
                 return Response::Ignored;
             }
             Key::Action(action) if self.selected => return Response::Done(action),
@@ -445,6 +455,7 @@ impl Selector {
     pub fn lost_capture(&mut self) {
         self.dragging = false;
         self.space = None;
+        self.space_shifted = false;
         self.pressed = None;
         self.right_pressed = false;
     }
@@ -604,6 +615,28 @@ mod tests {
             assert_eq!(s.rect(), [0, 0, 90, 90]);
             assert!(s.selected);
         }
+    }
+
+    #[test]
+    fn unclamped_space_translation_keeps_extent_slop_guard_after_space_release() {
+        let target = [0, 0, 320, 240];
+        let mut s = Selector::with((320, 240), vec![target], None, 3, true, false);
+        s.pointer_down((100, 100), None);
+        s.pointer_move((150, 150), None);
+        s.key(Key::Space, Mods::default());
+        s.pointer_move((102, 102), None);
+        s.space_up();
+        // An unclamped translation leaves the rebase offset at zero.
+        assert_eq!(s.resize_offset, (0, 0));
+        s.pointer_up((102, 102), None);
+        assert_eq!(s.rect(), [52, 52, 102, 102]);
+        assert!(s.selected);
+
+        // Space-shift history belongs to that drag only: a new within-slop drag still snaps.
+        s.pointer_down((100, 100), None);
+        s.pointer_move((102, 102), None);
+        s.pointer_up((102, 102), None);
+        assert_eq!(s.rect(), target);
     }
 
     #[test]
