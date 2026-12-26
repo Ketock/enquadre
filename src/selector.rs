@@ -306,6 +306,8 @@ impl Selector {
         }
         let p = self.clamp(p);
         self.cursor = p;
+        // Space-translated selections need the extent guard even after Space is released.
+        let space_translated = self.space.is_some() || self.resize_offset != (0, 0);
         match self.space.take() {
             Some(anchor) => self.shift_from(anchor, self.drag_point(p)),
             None => self.resize_to(p),
@@ -313,8 +315,13 @@ impl Selector {
         let moved = (self.press.0 - p.0).abs().max((self.press.1 - p.1).abs());
         let region = self.rect();
         let extent = (region[2] - region[0]).max(region[3] - region[1]);
+        // Raw pointer movement measures click slop, so an X11 edge-extended drag still counts
+        // as a click when the pointer moved no more than slop. Space-translated selections keep
+        // the extent guard so moving a larger selection cannot turn release into a snap-click.
+        let click_within_slop =
+            if space_translated { moved.max(extent) <= self.slop } else { moved <= self.slop };
         // Resolve a click from where it started, even if there was no hover event.
-        let target = if moved.max(extent) <= self.slop && (self.snap || self.click_output) {
+        let target = if click_within_slop && (self.snap || self.click_output) {
             self.target_at(self.press)
         } else {
             None
@@ -549,6 +556,54 @@ mod tests {
         s.pointer_up((319, 239), None);
         assert_eq!(s.rect(), [0, 0, 320, 240]);
         assert!(s.selected);
+    }
+
+    #[test]
+    fn last_pixel_is_edge_keeps_within_slop_gestures_as_clicks() {
+        // Press and release within slop: the edge-extended 4x4 endpoint still counts as a click.
+        let target = [300, 220, 320, 240];
+        let mut s = Selector::with((320, 240), vec![target], None, 3, true, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((316, 236), None);
+        s.pointer_move((319, 239), None);
+        s.pointer_up((319, 239), None);
+        assert_eq!(s.rect(), target);
+        assert!(s.selected);
+
+        // Reverse drag from the edge keeps the same tolerance and snaps under the press.
+        let mut s = Selector::with((320, 240), vec![target], None, 3, true, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((319, 239), None);
+        s.pointer_move((316, 236), None);
+        s.pointer_up((316, 236), None);
+        assert_eq!(s.rect(), target);
+        assert!(s.selected);
+
+        // Movement beyond slop still selects the dragged region rather than snapping.
+        let mut s = Selector::with((320, 240), vec![target], None, 3, true, false);
+        s.last_pixel_is_edge = true;
+        s.pointer_down((315, 235), None);
+        s.pointer_move((319, 239), None);
+        s.pointer_up((319, 239), None);
+        assert_eq!(s.rect(), [315, 235, 320, 240]);
+        assert!(s.selected);
+    }
+
+    #[test]
+    fn space_translated_selection_keeps_extent_slop_guard() {
+        for release_space in [false, true] {
+            let mut s = Selector::with((320, 240), vec![[0, 0, 320, 240]], None, 3, true, false);
+            s.pointer_down((10, 10), None);
+            s.pointer_move((100, 100), None);
+            s.key(Key::Space, Mods::default());
+            s.pointer_move((12, 12), None);
+            if release_space {
+                s.space_up();
+            }
+            s.pointer_up((12, 12), None);
+            assert_eq!(s.rect(), [0, 0, 90, 90]);
+            assert!(s.selected);
+        }
     }
 
     #[test]
