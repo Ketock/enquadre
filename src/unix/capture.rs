@@ -234,7 +234,7 @@ fn native_outcome(outcome: crate::protocol::Outcome, anchor: (i32, i32), monitor
 fn snap_targets(monitor: &xcap::Monitor, k: f32) -> Vec<Rect> {
     let (mx, my) = (monitor.x().unwrap_or(0), monitor.y().unwrap_or(0));
     let (mw, mh) = (monitor.width().unwrap_or(0) as i32, monitor.height().unwrap_or(0) as i32);
-    let mut targets: Vec<Rect> = platform::windows()
+    let mut targets: Vec<Rect> = platform::windows((mx, my, mw, mh))
         .into_iter()
         .filter_map(|(x, y, ww, wh)| {
             let (x, y) = (x - mx, y - my);
